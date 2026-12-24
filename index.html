@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>GPT-Image-2.5 Flare Viewer</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 720px; margin: 40px auto; padding: 0 16px; background: #111; color: #eee; }
+    input, textarea, button { width: 100%; box-sizing: border-box; margin: 8px 0; padding: 10px; border-radius: 6px; border: 1px solid #333; background: #1e1e1e; color: #fff; font-size: 14px; }
+    button { background: #2563eb; border: none; font-weight: bold; cursor: pointer; }
+    button:hover { background: #1d4ed8; }
+    #output img { max-width: 100%; margin-top: 16px; border-radius: 8px; display: block; }
+    .url-box { word-break: break-all; font-size: 12px; color: #aaa; margin-top: 8px; }
+  </style>
+</head>
+<body>
+  <h2>GPT-Image-2.5 Flare</h2>
+  <input id="apiKey" type="password" placeholder="Paste your new.28.al API Key (sk-...)" />
+  <textarea id="prompt" rows="3" placeholder="Enter your image prompt..."></textarea>
+  <button onclick="generate()">Generate Image</button>
+  <div id="status"></div>
+  <div id="output"></div>
+
+  <script>
+    const keyInput = document.getElementById("apiKey");
+    keyInput.value = localStorage.getItem("new28_key") || "";
+
+    async function generate() {
+      const apiKey = keyInput.value.trim();
+      const prompt = document.getElementById("prompt").value.trim();
+      const status = document.getElementById("status");
+      const output = document.getElementById("output");
+
+      if (!apiKey || !prompt) {
+        status.textContent = "Please enter both your API key and a prompt.";
+        return;
+      }
+      localStorage.setItem("new28_key", apiKey);
+
+      status.textContent = "Generating...";
+      output.innerHTML = "";
+
+      try {
+        const res = await fetch("https://new.28.al/v1/chat/completions", {
+          method: "POST",
+          headers: {
+            "Authorization": "Bearer " + apiKey,
+            "Content-Type": "application/json"
+          },
+          body: JSON.stringify({
+            model: "gpt-image-2.5-flare",
+            messages: [{ role: "user", content: prompt }]
+          })
+        });
+
+        const data = await res.json();
+        const text = data.choices?.[0]?.message?.content || "";
+        const match = text.match(/!\[.*?\]\((https?:\/\/[^\s)]+)\)/);
+
+        if (match && match[1]) {
+          const url = match[1];
+          status.textContent = "Done!";
+          output.innerHTML = `<img src="${url}" alt="Generated Image" /><div class="url-box"><a href="${url}" target="_blank" style="color:#60a5fa">${url}</a></div>`;
+        } else {
+          status.textContent = "No image URL found in response:";
+          output.textContent = text || JSON.stringify(data, null, 2);
+        }
+      } catch (err) {
+        status.textContent = "Error: " + err.message;
+      }
+    }
+  </script>
+</body>
+</html>
