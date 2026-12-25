@@ -31,6 +31,17 @@
     .open-img-btn { display: block; text-align: center; text-decoration: none; margin-top: 10px; padding: 12px; border-radius: 8px; background: #1e293b; border: 1px solid #334155; color: #93c5fd; font-weight: 600; font-size: 16px; }
     .url-box { word-break: break-all; font-size: 14px; color: #aaa; margin-top: 8px; }
     .url-box a { color: #60a5fa; }
+    .history-section { margin-top: 24px; padding-top: 16px; border-top: 1px solid #262626; }
+    .history-header { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
+    .history-header h3 { margin: 0; font-size: 1.1rem; color: #f3f4f6; }
+    .history-empty { font-size: 14px; color: #9ca3af; padding: 12px; background: #181818; border: 1px solid #2a2a2a; border-radius: 8px; }
+    .history-card { background: #181818; border: 1px solid #2e2e2e; border-radius: 10px; padding: 12px; margin-top: 10px; }
+    .history-meta { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 12px; color: #9ca3af; margin-bottom: 6px; }
+    .history-cost { color: #93c5fd; font-weight: 600; }
+    .history-prompt { font-size: 14px; color: #e5e7eb; line-height: 1.45; word-break: break-word; white-space: pre-wrap; margin-bottom: 10px; }
+    .history-thumb { max-width: 100%; max-height: 240px; border-radius: 8px; display: block; margin-bottom: 10px; object-fit: contain; background: #111; }
+    .history-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+    .btn-link-sm { display: inline-block; text-decoration: none; color: #93c5fd; }
   </style>
 </head>
 <body>
@@ -76,6 +87,17 @@
   <div id="status"></div>
   <div id="output"></div>
 
+  <div class="history-section">
+    <div class="history-header">
+      <h3 id="historyTitle">History (0)</h3>
+      <div class="stats-actions">
+        <button type="button" class="btn-sm" id="exportHistoryBtn" onclick="exportHistory()">Export JSON</button>
+        <button type="button" class="btn-sm" id="clearHistoryBtn" onclick="clearHistory()">Clear</button>
+      </div>
+    </div>
+    <div id="historyList"></div>
+  </div>
+
   <script>
     const API_BASE = "https://new.28.al";
     const QUOTA_PER_UNIT = 500000;
@@ -83,6 +105,8 @@
     const KEY_STORAGE = "new28_key";
     const STATS_STORAGE = "new28_stats_v1";
     const LANG_STORAGE = "new28_lang";
+    const HISTORY_STORAGE = "new28_history_v1";
+    const MAX_HISTORY = 100;
 
     const I18N = {
       en: {
@@ -115,7 +139,14 @@
         imgAlt: "Generated Image",
         openImgBtn: "Open / Save Image",
         imgBlockedHttp: "Preview blocked by browser because the image server uses HTTP (http://) on an HTTPS page. Tap \"Open / Save Image\" below to view it directly, or allow Insecure content in Chrome site settings.",
-        imgLoadFailed: "Could not load image preview. Tap \"Open / Save Image\" below to view it directly."
+        imgLoadFailed: "Could not load image preview. Tap \"Open / Save Image\" below to view it directly.",
+        historyTitle: (n) => `History (${n})`,
+        exportBtn: "Export JSON",
+        clearHistoryBtn: "Clear",
+        historyEmpty: "No saved generations yet. Future generated images will appear here.",
+        openShortBtn: "Open / Save",
+        reusePromptBtn: "Reuse Prompt",
+        deleteItemBtn: "Delete"
       },
       zh: {
         htmlLang: "zh-CN",
@@ -147,7 +178,14 @@
         imgAlt: "生成的图片",
         openImgBtn: "打开 / 保存图片",
         imgBlockedHttp: "由于图片服务器使用 HTTP (http://) 而当前页面为 HTTPS，浏览器拦截了直接预览。请点击下方「打开 / 保存图片」查看原图，或在浏览器网站设置中允许「不安全内容」。",
-        imgLoadFailed: "图片预览加载失败，请点击下方「打开 / 保存图片」查看原图。"
+        imgLoadFailed: "图片预览加载失败，请点击下方「打开 / 保存图片」查看原图。",
+        historyTitle: (n) => `生成记录 (${n})`,
+        exportBtn: "导出 JSON",
+        clearHistoryBtn: "清空",
+        historyEmpty: "暂无本地记录，之后生成的图片都会自动保存在这里。",
+        openShortBtn: "打开 / 保存",
+        reusePromptBtn: "复用提示词",
+        deleteItemBtn: "删除"
       }
     };
 
@@ -212,6 +250,7 @@
       }
       if (statusState) setStatus(statusState.type, statusState.arg);
       renderStats(keyInput.value.trim());
+      renderHistory();
     }
 
     function setLang(lang) {
@@ -248,6 +287,147 @@
       const all = readAllStats();
       all[hashKey(apiKey)] = stats;
       localStorage.setItem(STATS_STORAGE, JSON.stringify(all));
+    }
+
+    function readHistory() {
+      try {
+        const list = JSON.parse(localStorage.getItem(HISTORY_STORAGE) || "[]");
+        return Array.isArray(list) ? list.filter((x) => x && typeof x.url === "string" && /^https?:\/\//i.test(x.url)) : [];
+      } catch {
+        return [];
+      }
+    }
+
+    function saveHistory(list) {
+      localStorage.setItem(HISTORY_STORAGE, JSON.stringify(list.slice(0, MAX_HISTORY)));
+    }
+
+    function addHistoryEntry(entry) {
+      const list = readHistory();
+      list.unshift(entry);
+      saveHistory(list);
+      renderHistory();
+    }
+
+    function updateLatestHistoryCost(entryId, costUsd) {
+      if (costUsd == null || costUsd <= 0) return;
+      const list = readHistory();
+      const target = list.find((item) => item.id === entryId);
+      if (target) {
+        target.costUsd = costUsd;
+        saveHistory(list);
+        renderHistory();
+      }
+    }
+
+    function deleteHistoryItem(entryId) {
+      const list = readHistory().filter((item) => item.id !== entryId);
+      saveHistory(list);
+      renderHistory();
+    }
+
+    function clearHistory() {
+      localStorage.removeItem(HISTORY_STORAGE);
+      renderHistory();
+    }
+
+    function reusePrompt(promptText) {
+      promptInput.value = promptText;
+      if (typeof promptInput.focus === "function") promptInput.focus();
+      if (typeof window !== "undefined" && typeof window.scrollTo === "function") {
+        window.scrollTo({ top: 0, behavior: "smooth" });
+      }
+    }
+
+    function exportHistory() {
+      const list = readHistory();
+      if (!list.length) return;
+      const blob = new Blob([JSON.stringify(list, null, 2)], { type: "application/json" });
+      const blobUrl = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = blobUrl;
+      a.download = "gpt-image-2.5-flare-history.json";
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(blobUrl);
+    }
+
+    function renderHistory() {
+      const dict = t();
+      const list = readHistory();
+      const titleEl = document.getElementById("historyTitle");
+      const listEl = document.getElementById("historyList");
+      const exportBtn = document.getElementById("exportHistoryBtn");
+      const clearBtn = document.getElementById("clearHistoryBtn");
+
+      titleEl.textContent = dict.historyTitle(list.length);
+      exportBtn.textContent = dict.exportBtn;
+      clearBtn.textContent = dict.clearHistoryBtn;
+      exportBtn.disabled = list.length === 0;
+      clearBtn.disabled = list.length === 0;
+      listEl.innerHTML = "";
+
+      if (!list.length) {
+        const empty = document.createElement("div");
+        empty.className = "history-empty";
+        empty.textContent = dict.historyEmpty;
+        listEl.appendChild(empty);
+        return;
+      }
+
+      for (const item of list) {
+        const card = document.createElement("div");
+        card.className = "history-card";
+
+        const meta = document.createElement("div");
+        meta.className = "history-meta";
+        const timeSpan = document.createElement("span");
+        timeSpan.textContent = item.createdAt ? new Date(item.createdAt).toLocaleString() : "";
+        const costSpan = document.createElement("span");
+        costSpan.className = "history-cost";
+        costSpan.textContent = item.costUsd != null ? formatUsd(item.costUsd, true) : "";
+        meta.append(timeSpan, costSpan);
+
+        const promptDiv = document.createElement("div");
+        promptDiv.className = "history-prompt";
+        promptDiv.textContent = item.prompt || "";
+
+        const thumb = document.createElement("img");
+        thumb.className = "history-thumb";
+        thumb.src = item.url;
+        thumb.alt = dict.imgAlt;
+        thumb.loading = "lazy";
+        thumb.onerror = () => {
+          thumb.style.display = "none";
+        };
+
+        const actions = document.createElement("div");
+        actions.className = "history-actions";
+
+        const openLink = document.createElement("a");
+        openLink.className = "btn-sm btn-link-sm";
+        openLink.href = item.url;
+        openLink.target = "_blank";
+        openLink.rel = "noopener noreferrer";
+        openLink.textContent = dict.openShortBtn;
+
+        const reuseBtn = document.createElement("button");
+        reuseBtn.type = "button";
+        reuseBtn.className = "btn-sm";
+        reuseBtn.textContent = dict.reusePromptBtn;
+        reuseBtn.onclick = () => reusePrompt(item.prompt || "");
+
+        const delBtn = document.createElement("button");
+        delBtn.type = "button";
+        delBtn.className = "btn-sm";
+        delBtn.textContent = dict.deleteItemBtn;
+        delBtn.onclick = () => deleteHistoryItem(item.id);
+
+        actions.append(openLink, reuseBtn, delBtn);
+        card.append(meta, promptDiv, thumb, actions);
+        listEl.appendChild(card);
+      }
     }
 
     function formatUsd(val, fine = false) {
@@ -504,6 +684,15 @@
           box.appendChild(link);
           output.append(img, warnBox, openBtn, box);
 
+          const entryId = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+          addHistoryEntry({
+            id: entryId,
+            url,
+            prompt,
+            costUsd: null,
+            createdAt: new Date().toISOString()
+          });
+
           const computeDelta = (b, a) => {
             if (b?.usedUsd != null && a?.usedUsd != null && a.usedUsd >= b.usedUsd) {
               return a.usedUsd - b.usedUsd;
@@ -530,6 +719,7 @@
               stats.count += 1;
               stats.lastUsd = delta;
               saveKeyStats(apiKey, stats);
+              updateLatestHistoryCost(entryId, delta);
             }
             renderStats(apiKey, { type: "default" });
           } catch {
