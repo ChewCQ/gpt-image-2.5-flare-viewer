@@ -34,6 +34,10 @@
     .history-section { margin-top: 24px; padding-top: 16px; border-top: 1px solid #262626; }
     .history-header { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
     .history-header h3 { margin: 0; font-size: 1.1rem; color: #f3f4f6; }
+    .history-title-wrap { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .sync-badge { font-size: 12px; color: #9ca3af; background: #181818; border: 1px solid #2e2e2e; border-radius: 999px; padding: 2px 8px; }
+    .sync-badge.ok { color: #86efac; border-color: #166534; }
+    .sync-badge.warn { color: #fcd34d; border-color: #78350f; }
     .history-empty { font-size: 14px; color: #9ca3af; padding: 12px; background: #181818; border: 1px solid #2a2a2a; border-radius: 8px; }
     .history-card { background: #181818; border: 1px solid #2e2e2e; border-radius: 10px; padding: 12px; margin-top: 10px; }
     .history-meta { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 12px; color: #9ca3af; margin-bottom: 6px; }
@@ -41,7 +45,7 @@
     .history-prompt { font-size: 14px; color: #e5e7eb; line-height: 1.45; word-break: break-word; white-space: pre-wrap; margin-bottom: 10px; }
     .history-thumb { max-width: 100%; max-height: 240px; border-radius: 8px; display: block; margin-bottom: 10px; object-fit: contain; background: #111; }
     .history-actions { display: flex; gap: 8px; flex-wrap: wrap; }
-    .btn-link-sm { display: inline-block; text-decoration: none; color: #93c5fd; }
+    .btn-link-sm { display: inline-flex; align-items: center; text-decoration: none; color: #93c5fd; }
   </style>
 </head>
 <body>
@@ -89,7 +93,10 @@
 
   <div class="history-section">
     <div class="history-header">
-      <h3 id="historyTitle">History (0)</h3>
+      <div class="history-title-wrap">
+        <h3 id="historyTitle">History (0)</h3>
+        <span class="sync-badge" id="syncBadge">Local</span>
+      </div>
       <div class="stats-actions">
         <button type="button" class="btn-sm" id="exportHistoryBtn" onclick="exportHistory()">Export JSON</button>
         <button type="button" class="btn-sm" id="clearHistoryBtn" onclick="clearHistory()">Clear</button>
@@ -100,12 +107,14 @@
 
   <script>
     const API_BASE = "https://new.28.al";
+    const HISTORY_API_BASE = "https://gpt-image-flare-history.chewcq.workers.dev";
     const QUOTA_PER_UNIT = 500000;
     const UNLIMITED_LIMIT_USD = 99999999;
     const KEY_STORAGE = "new28_key";
     const STATS_STORAGE = "new28_stats_v1";
     const LANG_STORAGE = "new28_lang";
-    const HISTORY_STORAGE = "new28_history_v1";
+    const HISTORY_STORAGE = "new28_history_v2";
+    const LEGACY_HISTORY_STORAGE = "new28_history_v1";
     const MAX_HISTORY = 100;
 
     const I18N = {
@@ -146,7 +155,11 @@
         historyEmpty: "No saved generations yet. Future generated images will appear here.",
         openShortBtn: "Open / Save",
         reusePromptBtn: "Reuse Prompt",
-        deleteItemBtn: "Delete"
+        deleteItemBtn: "Delete",
+        syncLocal: "Local only",
+        syncSyncing: "Syncing...",
+        syncSynced: "Cloud synced",
+        syncOffline: "Local (sync unavailable)"
       },
       zh: {
         htmlLang: "zh-CN",
@@ -185,7 +198,11 @@
         historyEmpty: "暂无本地记录，之后生成的图片都会自动保存在这里。",
         openShortBtn: "打开 / 保存",
         reusePromptBtn: "复用提示词",
-        deleteItemBtn: "删除"
+        deleteItemBtn: "删除",
+        syncLocal: "仅本地",
+        syncSyncing: "同步中...",
+        syncSynced: "云端已同步",
+        syncOffline: "仅本地（云同步暂不可用）"
       }
     };
 
@@ -200,6 +217,8 @@
     let noteState = { type: "default", arg: null };
     let statusState = null;
     let imgErrorType = null;
+    let syncState = "local";
+    let keyHashCache = { key: "", hash: "" };
 
     keyInput.value = localStorage.getItem(KEY_STORAGE) || "";
 
@@ -249,6 +268,7 @@
         warnBox.textContent = imgErrorType === "http" ? dict.imgBlockedHttp : dict.imgLoadFailed;
       }
       if (statusState) setStatus(statusState.type, statusState.arg);
+      renderSyncBadge();
       renderStats(keyInput.value.trim());
       renderHistory();
     }
@@ -289,46 +309,261 @@
       localStorage.setItem(STATS_STORAGE, JSON.stringify(all));
     }
 
-    function readHistory() {
-      try {
-        const list = JSON.parse(localStorage.getItem(HISTORY_STORAGE) || "[]");
-        return Array.isArray(list) ? list.filter((x) => x && typeof x.url === "string" && /^https?:\/\//i.test(x.url)) : [];
-      } catch {
-        return [];
+    function sha256Fallback(bytes) {
+      const K = [
+        0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
+        0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
+        0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
+        0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
+        0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
+        0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
+        0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
+        0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2
+      ];
+      const H = [0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19];
+      const l = bytes.length;
+      const paddedLen = ((l + 9 + 63) >> 6) << 6;
+      const buf = new Uint8Array(paddedLen);
+      buf.set(bytes);
+      buf[l] = 0x80;
+      const bitLenHi = Math.floor((l * 8) / 0x100000000);
+      const bitLenLo = (l * 8) >>> 0;
+      const view = new DataView(buf.buffer);
+      view.setUint32(paddedLen - 8, bitLenHi, false);
+      view.setUint32(paddedLen - 4, bitLenLo, false);
+      const w = new Uint32Array(64);
+      const rotr = (x, n) => (x >>> n) | (x << (32 - n));
+      for (let i = 0; i < paddedLen; i += 64) {
+        for (let j = 0; j < 16; j++) w[j] = view.getUint32(i + j * 4, false);
+        for (let j = 16; j < 64; j++) {
+          const s0 = rotr(w[j - 15], 7) ^ rotr(w[j - 15], 18) ^ (w[j - 15] >>> 3);
+          const s1 = rotr(w[j - 2], 17) ^ rotr(w[j - 2], 19) ^ (w[j - 2] >>> 10);
+          w[j] = (w[j - 16] + s0 + w[j - 7] + s1) >>> 0;
+        }
+        let [a, b, c, d, e, f, g, h] = H;
+        for (let j = 0; j < 64; j++) {
+          const S1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
+          const ch = (e & f) ^ (~e & g);
+          const temp1 = (h + S1 + ch + K[j] + w[j]) >>> 0;
+          const S0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
+          const maj = (a & b) ^ (a & c) ^ (b & c);
+          const temp2 = (S0 + maj) >>> 0;
+          h = g; g = f; f = e; e = (d + temp1) >>> 0;
+          d = c; c = b; b = a; a = (temp1 + temp2) >>> 0;
+        }
+        H[0] = (H[0] + a) >>> 0; H[1] = (H[1] + b) >>> 0;
+        H[2] = (H[2] + c) >>> 0; H[3] = (H[3] + d) >>> 0;
+        H[4] = (H[4] + e) >>> 0; H[5] = (H[5] + f) >>> 0;
+        H[6] = (H[6] + g) >>> 0; H[7] = (H[7] + h) >>> 0;
+      }
+      return H.map((x) => x.toString(16).padStart(8, "0")).join("");
+    }
+
+    async function getApiKeyHash(apiKey) {
+      if (!apiKey) return "";
+      if (keyHashCache.key === apiKey && keyHashCache.hash) return keyHashCache.hash;
+      const bytes = new TextEncoder().encode(apiKey);
+      let hex = "";
+      if (typeof crypto !== "undefined" && crypto.subtle) {
+        const digest = await crypto.subtle.digest("SHA-256", bytes);
+        hex = Array.from(new Uint8Array(digest)).map((b) => b.toString(16).padStart(2, "0")).join("");
+      } else {
+        hex = sha256Fallback(bytes);
+      }
+      keyHashCache = { key: apiKey, hash: hex };
+      return hex;
+    }
+
+    function renderSyncBadge(nextState = null) {
+      if (nextState) syncState = nextState;
+      const badge = document.getElementById("syncBadge");
+      if (!badge) return;
+      const dict = t();
+      badge.className = "sync-badge";
+      if (syncState === "syncing") {
+        badge.textContent = dict.syncSyncing;
+      } else if (syncState === "synced") {
+        badge.textContent = dict.syncSynced;
+        badge.classList.add("ok");
+      } else if (syncState === "offline") {
+        badge.textContent = dict.syncOffline;
+        badge.classList.add("warn");
+      } else {
+        badge.textContent = dict.syncLocal;
       }
     }
 
-    function saveHistory(list) {
-      localStorage.setItem(HISTORY_STORAGE, JSON.stringify(list.slice(0, MAX_HISTORY)));
+    function readAllHistoryBuckets() {
+      try {
+        const parsed = JSON.parse(localStorage.getItem(HISTORY_STORAGE) || "{}");
+        return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+      } catch {
+        return {};
+      }
     }
 
-    function addHistoryEntry(entry) {
-      const list = readHistory();
+    function sanitizeHistoryList(list) {
+      if (!Array.isArray(list)) return [];
+      return list
+        .filter((x) => x && typeof x.url === "string" && /^https?:\/\//i.test(x.url))
+        .sort((a, b) => Date.parse(b.createdAt || 0) - Date.parse(a.createdAt || 0))
+        .slice(0, MAX_HISTORY);
+    }
+
+    function getHistoryBucketKey(apiKey) {
+      return apiKey ? hashKey(apiKey) : "_anon";
+    }
+
+    function readHistory(apiKey = keyInput.value.trim()) {
+      const buckets = readAllHistoryBuckets();
+      const bucketKey = getHistoryBucketKey(apiKey);
+      if (Array.isArray(buckets[bucketKey])) {
+        return sanitizeHistoryList(buckets[bucketKey]);
+      }
+      if (apiKey) {
+        try {
+          const legacy = JSON.parse(localStorage.getItem(LEGACY_HISTORY_STORAGE) || "[]");
+          const clean = sanitizeHistoryList(legacy);
+          if (clean.length) {
+            buckets[bucketKey] = clean;
+            localStorage.setItem(HISTORY_STORAGE, JSON.stringify(buckets));
+            localStorage.removeItem(LEGACY_HISTORY_STORAGE);
+            return clean;
+          }
+        } catch {
+          // Ignore malformed legacy history
+        }
+      }
+      return [];
+    }
+
+    function saveHistory(list, apiKey = keyInput.value.trim()) {
+      const buckets = readAllHistoryBuckets();
+      buckets[getHistoryBucketKey(apiKey)] = sanitizeHistoryList(list);
+      localStorage.setItem(HISTORY_STORAGE, JSON.stringify(buckets));
+    }
+
+    function mergeHistoryLists(localList, remoteList) {
+      const byId = new Map();
+      for (const item of [...remoteList, ...localList]) {
+        if (!item || typeof item.url !== "string" || !/^https?:\/\//i.test(item.url)) continue;
+        const id = item.id || `${item.url}_${item.createdAt || ""}`;
+        const prev = byId.get(id);
+        if (!prev) {
+          byId.set(id, { ...item, id });
+        } else {
+          byId.set(id, {
+            ...prev,
+            ...item,
+            id,
+            costUsd: prev.costUsd ?? item.costUsd ?? null
+          });
+        }
+      }
+      return sanitizeHistoryList(Array.from(byId.values()));
+    }
+
+    async function cloudHistoryFetch(path, apiKey, options = {}) {
+      const keyHash = await getApiKeyHash(apiKey);
+      if (!keyHash) throw new Error("Missing key hash");
+      const headers = { "X-Key-Hash": keyHash, ...(options.headers || {}) };
+      const res = await fetch(HISTORY_API_BASE + path, { ...options, headers });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        throw new Error(data?.error || `HTTP ${res.status}`);
+      }
+      return data;
+    }
+
+    async function syncHistoryFromCloud(apiKey = keyInput.value.trim()) {
+      if (!apiKey) {
+        renderSyncBadge("local");
+        renderHistory();
+        return;
+      }
+      renderSyncBadge("syncing");
+      try {
+        const data = await cloudHistoryFetch("/history", apiKey);
+        if (keyInput.value.trim() !== apiKey) return;
+        const remoteList = Array.isArray(data?.items) ? data.items : [];
+        const localList = readHistory(apiKey);
+        const remoteIds = new Set(remoteList.map((x) => x.id));
+        const merged = mergeHistoryLists(localList, remoteList);
+        saveHistory(merged, apiKey);
+        renderHistory();
+        renderSyncBadge("synced");
+
+        const missingRemote = localList.filter((item) => item.id && !remoteIds.has(item.id)).slice(0, 20);
+        for (const item of missingRemote) {
+          cloudHistoryFetch("/history", apiKey, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(item)
+          }).catch(() => {});
+        }
+      } catch {
+        if (keyInput.value.trim() === apiKey) {
+          renderSyncBadge("offline");
+          renderHistory();
+        }
+      }
+    }
+
+    function addHistoryEntry(entry, apiKey = keyInput.value.trim()) {
+      const list = readHistory(apiKey);
       list.unshift(entry);
-      saveHistory(list);
+      saveHistory(list, apiKey);
       renderHistory();
+      if (apiKey) {
+        cloudHistoryFetch("/history", apiKey, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(entry)
+        })
+          .then(() => renderSyncBadge("synced"))
+          .catch(() => renderSyncBadge("offline"));
+      }
     }
 
-    function updateLatestHistoryCost(entryId, costUsd) {
+    function updateLatestHistoryCost(entryId, costUsd, apiKey = keyInput.value.trim()) {
       if (costUsd == null || costUsd <= 0) return;
-      const list = readHistory();
+      const list = readHistory(apiKey);
       const target = list.find((item) => item.id === entryId);
       if (target) {
         target.costUsd = costUsd;
-        saveHistory(list);
+        saveHistory(list, apiKey);
         renderHistory();
+      }
+      if (apiKey) {
+        cloudHistoryFetch("/history", apiKey, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ id: entryId, costUsd })
+        }).catch(() => {});
       }
     }
 
     function deleteHistoryItem(entryId) {
-      const list = readHistory().filter((item) => item.id !== entryId);
-      saveHistory(list);
+      const apiKey = keyInput.value.trim();
+      const list = readHistory(apiKey).filter((item) => item.id !== entryId);
+      saveHistory(list, apiKey);
       renderHistory();
+      if (apiKey) {
+        cloudHistoryFetch(`/history?id=${encodeURIComponent(entryId)}`, apiKey, {
+          method: "DELETE"
+        }).catch(() => {});
+      }
     }
 
     function clearHistory() {
-      localStorage.removeItem(HISTORY_STORAGE);
+      const apiKey = keyInput.value.trim();
+      const buckets = readAllHistoryBuckets();
+      delete buckets[getHistoryBucketKey(apiKey)];
+      localStorage.setItem(HISTORY_STORAGE, JSON.stringify(buckets));
       renderHistory();
+      if (apiKey) {
+        cloudHistoryFetch("/history", apiKey, { method: "DELETE" }).catch(() => {});
+      }
     }
 
     function reusePrompt(promptText) {
@@ -557,12 +792,15 @@
       const apiKey = keyInput.value.trim();
       if (!apiKey) {
         currentUsage = null;
+        renderSyncBadge("local");
         renderStats("", { type: "default" });
+        renderHistory();
         return null;
       }
       localStorage.setItem(KEY_STORAGE, apiKey);
       refreshBtn.disabled = true;
       renderStats(apiKey, { type: "checking" });
+      syncHistoryFromCloud(apiKey);
       try {
         currentUsage = await getUsageSnapshot(apiKey);
         renderStats(apiKey, { type: "default" });
@@ -590,7 +828,9 @@
       const val = keyInput.value.trim();
       if (!val) {
         currentUsage = null;
+        renderSyncBadge("local");
         renderStats("", { type: "default" });
+        renderHistory();
         return;
       }
       if (val.length >= 12) {
@@ -691,7 +931,7 @@
             prompt,
             costUsd: null,
             createdAt: new Date().toISOString()
-          });
+          }, apiKey);
 
           const computeDelta = (b, a) => {
             if (b?.usedUsd != null && a?.usedUsd != null && a.usedUsd >= b.usedUsd) {
@@ -719,7 +959,7 @@
               stats.count += 1;
               stats.lastUsd = delta;
               saveKeyStats(apiKey, stats);
-              updateLatestHistoryCost(entryId, delta);
+              updateLatestHistoryCost(entryId, delta, apiKey);
             }
             renderStats(apiKey, { type: "default" });
           } catch {
