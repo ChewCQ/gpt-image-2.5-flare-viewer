@@ -9,23 +9,274 @@
     h2 { font-size: 1.5rem; margin-bottom: 12px; }
     input, textarea, button { width: 100%; box-sizing: border-box; margin: 8px 0; padding: 12px; border-radius: 8px; border: 1px solid #333; background: #1e1e1e; color: #fff; font-family: inherit; font-size: 16px; }
     button { background: #2563eb; border: none; font-weight: bold; cursor: pointer; }
-    button:hover { background: #1d4ed8; }
+    button:hover:not(:disabled) { background: #1d4ed8; }
+    button:disabled { opacity: 0.6; cursor: not-allowed; }
+    .stats-card { background: #181818; border: 1px solid #2e2e2e; border-radius: 10px; padding: 12px; margin: 8px 0 10px; }
+    .stats-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+    .stat-label { font-size: 12px; color: #9ca3af; margin-bottom: 2px; }
+    .stat-value { font-size: 18px; font-weight: 700; color: #f3f4f6; word-break: break-word; }
+    .stats-footer { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-top: 10px; padding-top: 10px; border-top: 1px solid #2a2a2a; flex-wrap: wrap; }
+    .stats-note { font-size: 13px; color: #9ca3af; }
+    .stats-actions { display: flex; gap: 8px; }
+    .btn-sm { width: auto; margin: 0; padding: 6px 12px; font-size: 13px; font-weight: 600; background: #27272a; border: 1px solid #3f3f46; border-radius: 6px; }
+    .btn-sm:hover:not(:disabled) { background: #3f3f46; }
     #status { margin-top: 8px; font-size: 15px; }
     #output img { max-width: 100%; margin-top: 16px; border-radius: 8px; display: block; }
     .url-box { word-break: break-all; font-size: 14px; color: #aaa; margin-top: 8px; }
+    .url-box a { color: #60a5fa; }
   </style>
 </head>
 <body>
   <h2>GPT-Image-2.5 Flare</h2>
   <input id="apiKey" type="password" placeholder="Paste your new.28.al API Key (sk-...)" />
+
+  <div class="stats-card">
+    <div class="stats-grid">
+      <div>
+        <div class="stat-label">Remaining Balance</div>
+        <div class="stat-value" id="statRemaining">—</div>
+      </div>
+      <div>
+        <div class="stat-label">Avg Used / Image</div>
+        <div class="stat-value" id="statAverage">—</div>
+      </div>
+      <div>
+        <div class="stat-label">Total Key Used</div>
+        <div class="stat-value" id="statTotalUsed">—</div>
+      </div>
+      <div>
+        <div class="stat-label">Est. Images Left</div>
+        <div class="stat-value" id="statEstLeft">—</div>
+      </div>
+    </div>
+    <div class="stats-footer">
+      <span class="stats-note" id="statsNote">Paste API key to check balance</span>
+      <div class="stats-actions">
+        <button type="button" class="btn-sm" id="refreshBtn" onclick="refreshBalance()">Refresh</button>
+        <button type="button" class="btn-sm" onclick="resetAverage()">Reset Avg</button>
+      </div>
+    </div>
+  </div>
+
   <textarea id="prompt" rows="3" placeholder="Enter your image prompt..."></textarea>
-  <button onclick="generate()">Generate Image</button>
+  <button id="generateBtn" onclick="generate()">Generate Image</button>
   <div id="status"></div>
   <div id="output"></div>
 
   <script>
+    const API_BASE = "https://new.28.al";
+    const QUOTA_PER_UNIT = 500000;
+    const UNLIMITED_LIMIT_USD = 99999999;
+    const KEY_STORAGE = "new28_key";
+    const STATS_STORAGE = "new28_stats_v1";
+
     const keyInput = document.getElementById("apiKey");
-    keyInput.value = localStorage.getItem("new28_key") || "";
+    const generateBtn = document.getElementById("generateBtn");
+    const refreshBtn = document.getElementById("refreshBtn");
+    let currentUsage = null;
+
+    keyInput.value = localStorage.getItem(KEY_STORAGE) || "";
+
+    function hashKey(key) {
+      let h = 2166136261;
+      for (let i = 0; i < key.length; i++) {
+        h ^= key.charCodeAt(i);
+        h = Math.imul(h, 16777619);
+      }
+      return (h >>> 0).toString(16);
+    }
+
+    function readAllStats() {
+      try {
+        return JSON.parse(localStorage.getItem(STATS_STORAGE) || "{}");
+      } catch {
+        return {};
+      }
+    }
+
+    function getKeyStats(apiKey) {
+      if (!apiKey) return { totalUsd: 0, count: 0, lastUsd: null };
+      const all = readAllStats();
+      return all[hashKey(apiKey)] || { totalUsd: 0, count: 0, lastUsd: null };
+    }
+
+    function saveKeyStats(apiKey, stats) {
+      if (!apiKey) return;
+      const all = readAllStats();
+      all[hashKey(apiKey)] = stats;
+      localStorage.setItem(STATS_STORAGE, JSON.stringify(all));
+    }
+
+    function formatUsd(val, fine = false) {
+      if (val == null || Number.isNaN(val)) return "—";
+      if (val === 0) return "$0.00";
+      if (fine || Math.abs(val) < 0.1) return "$" + val.toFixed(4);
+      return "$" + val.toFixed(3);
+    }
+
+    function formatDate(d) {
+      return d.toISOString().slice(0, 10);
+    }
+
+    async function fetchJson(path, apiKey) {
+      const res = await fetch(API_BASE + path, {
+        headers: { "Authorization": "Bearer " + apiKey }
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data) {
+        throw new Error(data?.message || data?.error?.message || `HTTP ${res.status}`);
+      }
+      if (data.code === false || data.success === false) {
+        throw new Error(data.message || "API returned an error");
+      }
+      return data;
+    }
+
+    async function fetchBillingFallback(apiKey, knownUsedUsd) {
+      const now = new Date();
+      const start = new Date(now.getTime() - 90 * 86400000);
+      const end = new Date(now.getTime() + 86400000);
+      const sub = await fetchJson("/v1/dashboard/billing/subscription", apiKey);
+      let billingUsedUsd = null;
+      try {
+        const usage = await fetchJson(
+          `/v1/dashboard/billing/usage?start_date=${formatDate(start)}&end_date=${formatDate(end)}`,
+          apiKey
+        );
+        if (typeof usage.total_usage === "number") {
+          billingUsedUsd = usage.total_usage / 100;
+        }
+      } catch {
+        // Ignore if billing usage endpoint fails
+      }
+
+      const usedUsd = knownUsedUsd ?? billingUsedUsd;
+      const limit = Number(sub.hard_limit_usd);
+      if (!Number.isFinite(limit) || limit >= UNLIMITED_LIMIT_USD) {
+        return { remainingUsd: null, usedUsd, unlimited: true };
+      }
+      const spentForLimit = billingUsedUsd ?? usedUsd ?? 0;
+      return {
+        remainingUsd: Math.max(0, limit - spentForLimit),
+        usedUsd,
+        unlimited: false
+      };
+    }
+
+    async function getUsageSnapshot(apiKey) {
+      try {
+        const tokenResp = await fetchJson("/api/usage/token", apiKey);
+        const d = tokenResp.data ?? tokenResp;
+        const usedUsd = typeof d.total_used === "number" ? d.total_used / QUOTA_PER_UNIT : null;
+        if (!d.unlimited_quota && typeof d.total_available === "number") {
+          return {
+            remainingUsd: Math.max(0, d.total_available / QUOTA_PER_UNIT),
+            usedUsd,
+            unlimited: false
+          };
+        }
+        return await fetchBillingFallback(apiKey, usedUsd);
+      } catch (tokenErr) {
+        try {
+          return await fetchBillingFallback(apiKey, null);
+        } catch {
+          throw tokenErr;
+        }
+      }
+    }
+
+    function renderStats(apiKey, noteText) {
+      const elRem = document.getElementById("statRemaining");
+      const elAvg = document.getElementById("statAverage");
+      const elTot = document.getElementById("statTotalUsed");
+      const elEst = document.getElementById("statEstLeft");
+      const elNote = document.getElementById("statsNote");
+
+      const stats = getKeyStats(apiKey);
+      const avgUsd = stats.count > 0 ? stats.totalUsd / stats.count : null;
+
+      if (!currentUsage) {
+        elRem.textContent = "—";
+        elTot.textContent = "—";
+      } else {
+        elRem.textContent = currentUsage.unlimited ? "Unlimited" : formatUsd(currentUsage.remainingUsd);
+        elTot.textContent = formatUsd(currentUsage.usedUsd);
+      }
+
+      elAvg.textContent = avgUsd != null ? `${formatUsd(avgUsd, true)} (${stats.count})` : "—";
+
+      if (currentUsage?.unlimited) {
+        elEst.textContent = "∞";
+      } else if (currentUsage?.remainingUsd != null && avgUsd > 0) {
+        elEst.textContent = "~" + Math.floor(currentUsage.remainingUsd / avgUsd + 1e-9);
+      } else {
+        elEst.textContent = "—";
+      }
+
+      if (noteText) {
+        elNote.textContent = noteText;
+      } else if (!apiKey) {
+        elNote.textContent = "Paste API key to check balance";
+      } else if (stats.lastUsd != null) {
+        elNote.textContent = `Last image: ${formatUsd(stats.lastUsd, true)}`;
+      } else {
+        elNote.textContent = "Generate an image to track average cost";
+      }
+    }
+
+    async function refreshBalance() {
+      const apiKey = keyInput.value.trim();
+      if (!apiKey) {
+        currentUsage = null;
+        renderStats("", "Paste API key to check balance");
+        return null;
+      }
+      localStorage.setItem(KEY_STORAGE, apiKey);
+      refreshBtn.disabled = true;
+      renderStats(apiKey, "Checking balance...");
+      try {
+        currentUsage = await getUsageSnapshot(apiKey);
+        renderStats(apiKey);
+        return currentUsage;
+      } catch (err) {
+        currentUsage = null;
+        renderStats(apiKey, "Balance error: " + err.message);
+        return null;
+      } finally {
+        refreshBtn.disabled = false;
+      }
+    }
+
+    function resetAverage() {
+      const apiKey = keyInput.value.trim();
+      if (apiKey) {
+        saveKeyStats(apiKey, { totalUsd: 0, count: 0, lastUsd: null });
+      }
+      renderStats(apiKey, "Average stats reset");
+    }
+
+    let refreshTimer = null;
+    keyInput.addEventListener("input", () => {
+      clearTimeout(refreshTimer);
+      const val = keyInput.value.trim();
+      if (!val) {
+        currentUsage = null;
+        renderStats("", "Paste API key to check balance");
+        return;
+      }
+      if (val.length >= 12) {
+        refreshTimer = setTimeout(refreshBalance, 500);
+      }
+    });
+    keyInput.addEventListener("change", () => {
+      clearTimeout(refreshTimer);
+      refreshBalance();
+    });
+    if (keyInput.value.trim()) {
+      refreshBalance();
+    } else {
+      renderStats("");
+    }
 
     async function generate() {
       const apiKey = keyInput.value.trim();
@@ -37,13 +288,23 @@
         status.textContent = "Please enter both your API key and a prompt.";
         return;
       }
-      localStorage.setItem("new28_key", apiKey);
+      localStorage.setItem(KEY_STORAGE, apiKey);
 
+      generateBtn.disabled = true;
       status.textContent = "Generating...";
       output.innerHTML = "";
 
+      let before = null;
       try {
-        const res = await fetch("https://new.28.al/v1/chat/completions", {
+        before = await getUsageSnapshot(apiKey);
+        currentUsage = before;
+        renderStats(apiKey);
+      } catch {
+        // Balance lookup should not block generation
+      }
+
+      try {
+        const res = await fetch(API_BASE + "/v1/chat/completions", {
           method: "POST",
           headers: {
             "Authorization": "Bearer " + apiKey,
@@ -62,13 +323,49 @@
         if (match && match[1]) {
           const url = match[1];
           status.textContent = "Done!";
-          output.innerHTML = `<img src="${url}" alt="Generated Image" /><div class="url-box"><a href="${url}" target="_blank" style="color:#60a5fa">${url}</a></div>`;
+
+          const img = document.createElement("img");
+          img.src = url;
+          img.alt = "Generated Image";
+          const box = document.createElement("div");
+          box.className = "url-box";
+          const link = document.createElement("a");
+          link.href = url;
+          link.target = "_blank";
+          link.rel = "noopener noreferrer";
+          link.textContent = url;
+          box.appendChild(link);
+          output.append(img, box);
+
+          try {
+            const after = await getUsageSnapshot(apiKey);
+            currentUsage = after;
+            let delta = null;
+            if (before?.usedUsd != null && after.usedUsd != null && after.usedUsd >= before.usedUsd) {
+              delta = after.usedUsd - before.usedUsd;
+            } else if (before?.remainingUsd != null && after.remainingUsd != null && before.remainingUsd >= after.remainingUsd) {
+              delta = before.remainingUsd - after.remainingUsd;
+            }
+            if (delta != null && delta > 0) {
+              delta = Math.round(delta * 1e8) / 1e8;
+              const stats = getKeyStats(apiKey);
+              stats.totalUsd = Math.round((stats.totalUsd + delta) * 1e8) / 1e8;
+              stats.count += 1;
+              stats.lastUsd = delta;
+              saveKeyStats(apiKey, stats);
+            }
+            renderStats(apiKey);
+          } catch {
+            // Ignore post-generation balance check error
+          }
         } else {
-          status.textContent = "No image URL found in response:";
+          status.textContent = res.ok ? "No image URL found in response:" : `Error (HTTP ${res.status}):`;
           output.textContent = text || JSON.stringify(data, null, 2);
         }
       } catch (err) {
         status.textContent = "Error: " + err.message;
+      } finally {
+        generateBtn.disabled = false;
       }
     }
   </script>
