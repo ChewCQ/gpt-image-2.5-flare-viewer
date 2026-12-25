@@ -1,5 +1,11 @@
+import { connect } from "cloudflare:sockets";
+
 const MAX_BODY_BYTES = 16384;
+const MAX_HEADER_BYTES = 16384;
 const MAX_HISTORY_PER_KEY = 100;
+const IMAGE_ORIGIN = "http://38.247.39.201:18080";
+const IMAGE_HOST = "38.247.39.201";
+const IMAGE_PORT = 18080;
 const KEY_HASH_RE = /^[0-9a-f]{64}$/;
 const ID_RE = /^[a-zA-Z0-9_-]{1,64}$/;
 
@@ -12,6 +18,13 @@ const CORS_HEADERS = {
 
 function jsonResponse(payload, status = 200) {
   return Response.json(payload, { status, headers: CORS_HEADERS });
+}
+
+class HttpError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
 }
 
 async function readLimitedJson(request) {
@@ -52,13 +65,6 @@ async function readLimitedJson(request) {
   }
 }
 
-class HttpError extends Error {
-  constructor(status, message) {
-    super(message);
-    this.status = status;
-  }
-}
-
 function requireKeyHash(request) {
   const keyHash = (request.headers.get("x-key-hash") || "").trim().toLowerCase();
   if (!KEY_HASH_RE.test(keyHash)) {
@@ -81,6 +87,27 @@ function validateUrl(raw) {
     throw new HttpError(400, "Unsupported url protocol");
   }
   return raw;
+}
+
+function validateProxyImageUrl(raw) {
+  if (typeof raw !== "string" || raw.length === 0 || raw.length > 1000) {
+    throw new HttpError(400, "Invalid image url");
+  }
+  let parsed;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    throw new HttpError(400, "Invalid image url");
+  }
+  if (
+    parsed.origin !== IMAGE_ORIGIN ||
+    !parsed.pathname.startsWith("/images/") ||
+    parsed.pathname.includes("..") ||
+    /[\r\n]/.test(parsed.pathname + parsed.search)
+  ) {
+    throw new HttpError(403, "URL not allowed for image proxy");
+  }
+  return parsed;
 }
 
 function validatePrompt(raw) {
@@ -108,6 +135,184 @@ function validateCreatedAt(raw) {
     throw new HttpError(400, "Invalid createdAt");
   }
   return new Date(raw).toISOString();
+}
+
+function findHeaderEnd(buf) {
+  for (let i = 0; i <= buf.length - 4; i++) {
+    if (buf[i] === 13 && buf[i + 1] === 10 && buf[i + 2] === 13 && buf[i + 3] === 10) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+function parseHttpHeaders(headerText) {
+  const lines = headerText.split("\r\n");
+  const statusMatch = (lines[0] || "").match(/^HTTP\/\d\.\d\s+(\d{3})/);
+  const status = statusMatch ? Number(statusMatch[1]) : 502;
+  const headers = {};
+  for (let i = 1; i < lines.length; i++) {
+    const idx = lines[i].indexOf(":");
+    if (idx > 0) {
+      const key = lines[i].slice(0, idx).trim().toLowerCase();
+      const val = lines[i].slice(idx + 1).trim();
+      headers[key] = val;
+    }
+  }
+  return { status, headers };
+}
+
+async function handleImageProxy(urlObj) {
+  const target = validateProxyImageUrl(urlObj.searchParams.get("url"));
+  const sock = connect({ hostname: IMAGE_HOST, port: IMAGE_PORT }, { secureTransport: "off" });
+
+  let reader;
+  try {
+    await sock.opened;
+    const writer = sock.writable.getWriter();
+    const reqPath = `${target.pathname}${target.search}`;
+    const rawReq =
+      `GET ${reqPath} HTTP/1.1\r\n` +
+      `Host: ${IMAGE_HOST}:${IMAGE_PORT}\r\n` +
+      `Connection: close\r\n\r\n`;
+    await writer.write(new TextEncoder().encode(rawReq));
+    writer.releaseLock();
+
+    reader = sock.readable.getReader();
+    let headerBuf = new Uint8Array(0);
+    let headerEnd = -1;
+
+    while (headerEnd === -1) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const combined = new Uint8Array(headerBuf.length + value.length);
+      combined.set(headerBuf);
+      combined.set(value, headerBuf.length);
+      headerBuf = combined;
+      headerEnd = findHeaderEnd(headerBuf);
+      if (headerEnd === -1 && headerBuf.length > MAX_HEADER_BYTES) {
+        throw new HttpError(502, "Upstream headers too large");
+      }
+    }
+
+    if (headerEnd === -1) {
+      throw new HttpError(502, "Invalid upstream response");
+    }
+
+    const headerText = new TextDecoder().decode(headerBuf.subarray(0, headerEnd));
+    const { status, headers: upHeaders } = parseHttpHeaders(headerText);
+    const contentType = upHeaders["content-type"] || "";
+
+    if (status < 200 || status >= 300 || !contentType.toLowerCase().startsWith("image/")) {
+      await reader.cancel().catch(() => {});
+      await sock.close().catch(() => {});
+      return jsonResponse({ error: "Upstream did not return an image", upstreamStatus: status }, status >= 400 ? status : 502);
+    }
+
+    const initialBody = headerBuf.subarray(headerEnd + 4);
+    const isChunked = (upHeaders["transfer-encoding"] || "").toLowerCase().includes("chunked");
+    const contentLength = Number(upHeaders["content-length"]);
+    let bytesSent = 0;
+    let chunkBuf = isChunked ? new Uint8Array(initialBody) : new Uint8Array(0);
+
+    const stream = new ReadableStream({
+      start(controller) {
+        if (initialBody.length > 0 && !isChunked) {
+          bytesSent += initialBody.length;
+          controller.enqueue(initialBody);
+        }
+      },
+      async pull(controller) {
+        try {
+          if (isChunked) {
+            while (true) {
+              let lineEnd = -1;
+              for (let i = 0; i < chunkBuf.length - 1; i++) {
+                if (chunkBuf[i] === 13 && chunkBuf[i + 1] === 10) {
+                  lineEnd = i;
+                  break;
+                }
+              }
+              if (lineEnd !== -1) {
+                const sizeHex = new TextDecoder().decode(chunkBuf.subarray(0, lineEnd)).split(";")[0].trim();
+                const chunkSize = parseInt(sizeHex, 16);
+                if (!Number.isFinite(chunkSize)) throw new Error("Invalid chunk size");
+                if (chunkSize === 0) {
+                  controller.close();
+                  await sock.close().catch(() => {});
+                  return;
+                }
+                const needed = lineEnd + 2 + chunkSize + 2;
+                while (chunkBuf.length < needed) {
+                  const { done, value } = await reader.read();
+                  if (done) throw new Error("Unexpected EOF in chunk");
+                  const next = new Uint8Array(chunkBuf.length + value.length);
+                  next.set(chunkBuf);
+                  next.set(value, chunkBuf.length);
+                  chunkBuf = next;
+                }
+                controller.enqueue(chunkBuf.subarray(lineEnd + 2, lineEnd + 2 + chunkSize));
+                chunkBuf = chunkBuf.subarray(needed);
+                return;
+              }
+              const { done, value } = await reader.read();
+              if (done) {
+                controller.close();
+                await sock.close().catch(() => {});
+                return;
+              }
+              const next = new Uint8Array(chunkBuf.length + value.length);
+              next.set(chunkBuf);
+              next.set(value, chunkBuf.length);
+              chunkBuf = next;
+            }
+          }
+
+          if (Number.isFinite(contentLength) && contentLength >= 0 && bytesSent >= contentLength) {
+            controller.close();
+            await sock.close().catch(() => {});
+            return;
+          }
+
+          const { done, value } = await reader.read();
+          if (done) {
+            controller.close();
+            await sock.close().catch(() => {});
+            return;
+          }
+          bytesSent += value.byteLength;
+          controller.enqueue(value);
+          if (Number.isFinite(contentLength) && contentLength >= 0 && bytesSent >= contentLength) {
+            controller.close();
+            await sock.close().catch(() => {});
+          }
+        } catch (err) {
+          controller.error(err);
+          await sock.close().catch(() => {});
+        }
+      },
+      async cancel() {
+        await reader?.cancel().catch(() => {});
+        await sock.close().catch(() => {});
+      },
+    });
+
+    const respHeaders = {
+      ...CORS_HEADERS,
+      "Content-Type": contentType,
+      "Cache-Control": "public, max-age=86400, immutable",
+      "X-Content-Type-Options": "nosniff",
+    };
+    if (!isChunked && Number.isFinite(contentLength) && contentLength > 0) {
+      respHeaders["Content-Length"] = String(contentLength);
+    }
+
+    return new Response(stream, { status, headers: respHeaders });
+  } catch (err) {
+    await reader?.cancel().catch(() => {});
+    await sock.close().catch(() => {});
+    throw err;
+  }
 }
 
 async function handleHistoryGet(env, keyHash) {
@@ -208,6 +413,10 @@ export default {
     try {
       if (urlObj.pathname === "/health" && request.method === "GET") {
         return jsonResponse({ ok: true });
+      }
+
+      if (urlObj.pathname === "/img" && request.method === "GET") {
+        return await handleImageProxy(urlObj);
       }
 
       if (urlObj.pathname !== "/history") {
