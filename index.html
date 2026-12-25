@@ -6,7 +6,12 @@
   <title>GPT-Image-2.5 Flare Viewer</title>
   <style>
     body { font-family: system-ui, sans-serif; max-width: 720px; margin: 24px auto; padding: 0 16px; background: #111; color: #eee; font-size: 16px; }
-    h2 { font-size: 1.5rem; margin-bottom: 12px; }
+    .top-bar { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 10px; }
+    h2 { font-size: 1.5rem; margin: 0; }
+    .lang-toggle { display: inline-flex; background: #181818; border: 1px solid #333; border-radius: 8px; padding: 2px; gap: 2px; flex-shrink: 0; }
+    .lang-btn { width: auto; margin: 0; padding: 6px 10px; font-size: 13px; font-weight: 600; background: transparent; color: #9ca3af; border-radius: 6px; }
+    .lang-btn:hover:not(:disabled) { background: #262626; color: #fff; }
+    .lang-btn.active { background: #2563eb; color: #fff; }
     input, textarea, button { width: 100%; box-sizing: border-box; margin: 8px 0; padding: 12px; border-radius: 8px; border: 1px solid #333; background: #1e1e1e; color: #fff; font-family: inherit; font-size: 16px; }
     button { background: #2563eb; border: none; font-weight: bold; cursor: pointer; }
     button:hover:not(:disabled) { background: #1d4ed8; }
@@ -27,25 +32,31 @@
   </style>
 </head>
 <body>
-  <h2>GPT-Image-2.5 Flare</h2>
+  <div class="top-bar">
+    <h2>GPT-Image-2.5 Flare</h2>
+    <div class="lang-toggle" role="group" aria-label="Language">
+      <button type="button" class="lang-btn" id="langEnBtn" onclick="setLang('en')">EN</button>
+      <button type="button" class="lang-btn" id="langZhBtn" onclick="setLang('zh')">中文</button>
+    </div>
+  </div>
   <input id="apiKey" type="password" placeholder="Paste your new.28.al API Key (sk-...)" />
 
   <div class="stats-card">
     <div class="stats-grid">
       <div>
-        <div class="stat-label">Remaining Balance</div>
+        <div class="stat-label" id="labelRemaining">Remaining Balance</div>
         <div class="stat-value" id="statRemaining">—</div>
       </div>
       <div>
-        <div class="stat-label">Avg Used / Image</div>
+        <div class="stat-label" id="labelAverage">Avg Used / Image</div>
         <div class="stat-value" id="statAverage">—</div>
       </div>
       <div>
-        <div class="stat-label">Total Key Used</div>
+        <div class="stat-label" id="labelTotalUsed">Total Key Used</div>
         <div class="stat-value" id="statTotalUsed">—</div>
       </div>
       <div>
-        <div class="stat-label">Est. Images Left</div>
+        <div class="stat-label" id="labelEstLeft">Est. Images Left</div>
         <div class="stat-value" id="statEstLeft">—</div>
       </div>
     </div>
@@ -53,7 +64,7 @@
       <span class="stats-note" id="statsNote">Paste API key to check balance</span>
       <div class="stats-actions">
         <button type="button" class="btn-sm" id="refreshBtn" onclick="refreshBalance()">Refresh</button>
-        <button type="button" class="btn-sm" onclick="resetAverage()">Reset Avg</button>
+        <button type="button" class="btn-sm" id="resetAvgBtn" onclick="resetAverage()">Reset Avg</button>
       </div>
     </div>
   </div>
@@ -69,13 +80,130 @@
     const UNLIMITED_LIMIT_USD = 99999999;
     const KEY_STORAGE = "new28_key";
     const STATS_STORAGE = "new28_stats_v1";
+    const LANG_STORAGE = "new28_lang";
+
+    const I18N = {
+      en: {
+        htmlLang: "en",
+        pageTitle: "GPT-Image-2.5 Flare Viewer",
+        apiKeyPlaceholder: "Paste your new.28.al API Key (sk-...)",
+        promptPlaceholder: "Enter your image prompt...",
+        generateBtn: "Generate Image",
+        labelRemaining: "Remaining Balance",
+        labelAverage: "Avg Used / Image",
+        labelTotalUsed: "Total Key Used",
+        labelEstLeft: "Est. Images Left",
+        refreshBtn: "Refresh",
+        resetAvgBtn: "Reset Avg",
+        unlimited: "Unlimited",
+        notePasteKey: "Paste API key to check balance",
+        noteGenerateToTrack: "Generate an image to track average cost",
+        noteChecking: "Checking balance...",
+        noteReset: "Average stats reset",
+        noteLastImage: (v) => `Last image: ${v}`,
+        noteBalanceError: (m) => `Balance error: ${m}`,
+        avgCount: (v, c) => `${v} (${c})`,
+        estUnit: (n) => `~${n}`,
+        statusMissing: "Please enter both your API key and a prompt.",
+        statusGenerating: "Generating...",
+        statusDone: "Done!",
+        statusNoUrl: "No image URL found in response:",
+        statusHttpError: (c) => `Error (HTTP ${c}):`,
+        statusError: (m) => `Error: ${m}`,
+        imgAlt: "Generated Image"
+      },
+      zh: {
+        htmlLang: "zh-CN",
+        pageTitle: "GPT-Image-2.5 Flare 图片生成器",
+        apiKeyPlaceholder: "粘贴你的 new.28.al API 密钥 (sk-...)",
+        promptPlaceholder: "输入你的生图提示词...",
+        generateBtn: "生成图片",
+        labelRemaining: "剩余额度",
+        labelAverage: "平均每张消耗",
+        labelTotalUsed: "密钥累计已用",
+        labelEstLeft: "预计还可生成",
+        refreshBtn: "刷新",
+        resetAvgBtn: "重置平均",
+        unlimited: "无限额度",
+        notePasteKey: "粘贴 API 密钥即可查看余额",
+        noteGenerateToTrack: "生成一张图片后即可统计平均消耗",
+        noteChecking: "正在查询余额...",
+        noteReset: "已重置平均统计",
+        noteLastImage: (v) => `上次消耗: ${v}`,
+        noteBalanceError: (m) => `余额查询失败: ${m}`,
+        avgCount: (v, c) => `${v} (${c}次)`,
+        estUnit: (n) => `约 ${n} 张`,
+        statusMissing: "请填写 API 密钥和提示词。",
+        statusGenerating: "正在生成...",
+        statusDone: "生成完成！",
+        statusNoUrl: "未在返回中找到图片链接：",
+        statusHttpError: (c) => `请求失败 (HTTP ${c})：`,
+        statusError: (m) => `出错了：${m}`,
+        imgAlt: "生成的图片"
+      }
+    };
 
     const keyInput = document.getElementById("apiKey");
+    const promptInput = document.getElementById("prompt");
     const generateBtn = document.getElementById("generateBtn");
     const refreshBtn = document.getElementById("refreshBtn");
+    const resetAvgBtn = document.getElementById("resetAvgBtn");
+    const statusEl = document.getElementById("status");
+    let currentLang = localStorage.getItem(LANG_STORAGE) === "zh" ? "zh" : "en";
     let currentUsage = null;
+    let noteState = { type: "default", arg: null };
+    let statusState = null;
 
     keyInput.value = localStorage.getItem(KEY_STORAGE) || "";
+
+    function t() {
+      return I18N[currentLang];
+    }
+
+    function setStatus(type, arg = null) {
+      statusState = type ? { type, arg } : null;
+      if (!statusState) {
+        statusEl.textContent = "";
+        return;
+      }
+      const dict = t();
+      const map = {
+        missing: dict.statusMissing,
+        generating: dict.statusGenerating,
+        done: dict.statusDone,
+        noUrl: dict.statusNoUrl,
+        httpError: dict.statusHttpError(arg),
+        error: dict.statusError(arg)
+      };
+      statusEl.textContent = map[type] || "";
+    }
+
+    function applyLanguage() {
+      const dict = t();
+      document.documentElement.lang = dict.htmlLang;
+      document.title = dict.pageTitle;
+      keyInput.placeholder = dict.apiKeyPlaceholder;
+      promptInput.placeholder = dict.promptPlaceholder;
+      generateBtn.textContent = dict.generateBtn;
+      refreshBtn.textContent = dict.refreshBtn;
+      resetAvgBtn.textContent = dict.resetAvgBtn;
+      document.getElementById("labelRemaining").textContent = dict.labelRemaining;
+      document.getElementById("labelAverage").textContent = dict.labelAverage;
+      document.getElementById("labelTotalUsed").textContent = dict.labelTotalUsed;
+      document.getElementById("labelEstLeft").textContent = dict.labelEstLeft;
+      document.getElementById("langEnBtn").classList.toggle("active", currentLang === "en");
+      document.getElementById("langZhBtn").classList.toggle("active", currentLang === "zh");
+      const img = document.querySelector("#output img");
+      if (img) img.alt = dict.imgAlt;
+      if (statusState) setStatus(statusState.type, statusState.arg);
+      renderStats(keyInput.value.trim());
+    }
+
+    function setLang(lang) {
+      currentLang = lang === "zh" ? "zh" : "en";
+      localStorage.setItem(LANG_STORAGE, currentLang);
+      applyLanguage();
+    }
 
     function hashKey(key) {
       let h = 2166136261;
@@ -127,7 +255,7 @@
         throw new Error(data?.message || data?.error?.message || `HTTP ${res.status}`);
       }
       if (data.code === false || data.success === false) {
-        throw new Error(data.message || "API returned an error");
+        throw new Error(data.message || "API error");
       }
       return data;
     }
@@ -185,7 +313,9 @@
       }
     }
 
-    function renderStats(apiKey, noteText) {
+    function renderStats(apiKey, nextNote = null) {
+      if (nextNote) noteState = nextNote;
+      const dict = t();
       const elRem = document.getElementById("statRemaining");
       const elAvg = document.getElementById("statAverage");
       const elTot = document.getElementById("statTotalUsed");
@@ -199,28 +329,32 @@
         elRem.textContent = "—";
         elTot.textContent = "—";
       } else {
-        elRem.textContent = currentUsage.unlimited ? "Unlimited" : formatUsd(currentUsage.remainingUsd);
+        elRem.textContent = currentUsage.unlimited ? dict.unlimited : formatUsd(currentUsage.remainingUsd);
         elTot.textContent = formatUsd(currentUsage.usedUsd);
       }
 
-      elAvg.textContent = avgUsd != null ? `${formatUsd(avgUsd, true)} (${stats.count})` : "—";
+      elAvg.textContent = avgUsd != null ? dict.avgCount(formatUsd(avgUsd, true), stats.count) : "—";
 
       if (currentUsage?.unlimited) {
         elEst.textContent = "∞";
       } else if (currentUsage?.remainingUsd != null && avgUsd > 0) {
-        elEst.textContent = "~" + Math.floor(currentUsage.remainingUsd / avgUsd + 1e-9);
+        elEst.textContent = dict.estUnit(Math.floor(currentUsage.remainingUsd / avgUsd + 1e-9));
       } else {
         elEst.textContent = "—";
       }
 
-      if (noteText) {
-        elNote.textContent = noteText;
+      if (noteState.type === "checking") {
+        elNote.textContent = dict.noteChecking;
+      } else if (noteState.type === "reset") {
+        elNote.textContent = dict.noteReset;
+      } else if (noteState.type === "error") {
+        elNote.textContent = dict.noteBalanceError(noteState.arg);
       } else if (!apiKey) {
-        elNote.textContent = "Paste API key to check balance";
+        elNote.textContent = dict.notePasteKey;
       } else if (stats.lastUsd != null) {
-        elNote.textContent = `Last image: ${formatUsd(stats.lastUsd, true)}`;
+        elNote.textContent = dict.noteLastImage(formatUsd(stats.lastUsd, true));
       } else {
-        elNote.textContent = "Generate an image to track average cost";
+        elNote.textContent = dict.noteGenerateToTrack;
       }
     }
 
@@ -228,19 +362,19 @@
       const apiKey = keyInput.value.trim();
       if (!apiKey) {
         currentUsage = null;
-        renderStats("", "Paste API key to check balance");
+        renderStats("", { type: "default" });
         return null;
       }
       localStorage.setItem(KEY_STORAGE, apiKey);
       refreshBtn.disabled = true;
-      renderStats(apiKey, "Checking balance...");
+      renderStats(apiKey, { type: "checking" });
       try {
         currentUsage = await getUsageSnapshot(apiKey);
-        renderStats(apiKey);
+        renderStats(apiKey, { type: "default" });
         return currentUsage;
       } catch (err) {
         currentUsage = null;
-        renderStats(apiKey, "Balance error: " + err.message);
+        renderStats(apiKey, { type: "error", arg: err.message });
         return null;
       } finally {
         refreshBtn.disabled = false;
@@ -252,7 +386,7 @@
       if (apiKey) {
         saveKeyStats(apiKey, { totalUsd: 0, count: 0, lastUsd: null });
       }
-      renderStats(apiKey, "Average stats reset");
+      renderStats(apiKey, { type: "reset" });
     }
 
     let refreshTimer = null;
@@ -261,7 +395,7 @@
       const val = keyInput.value.trim();
       if (!val) {
         currentUsage = null;
-        renderStats("", "Paste API key to check balance");
+        renderStats("", { type: "default" });
         return;
       }
       if (val.length >= 12) {
@@ -272,33 +406,32 @@
       clearTimeout(refreshTimer);
       refreshBalance();
     });
+
+    applyLanguage();
     if (keyInput.value.trim()) {
       refreshBalance();
-    } else {
-      renderStats("");
     }
 
     async function generate() {
       const apiKey = keyInput.value.trim();
-      const prompt = document.getElementById("prompt").value.trim();
-      const status = document.getElementById("status");
+      const prompt = promptInput.value.trim();
       const output = document.getElementById("output");
 
       if (!apiKey || !prompt) {
-        status.textContent = "Please enter both your API key and a prompt.";
+        setStatus("missing");
         return;
       }
       localStorage.setItem(KEY_STORAGE, apiKey);
 
       generateBtn.disabled = true;
-      status.textContent = "Generating...";
+      setStatus("generating");
       output.innerHTML = "";
 
       let before = null;
       try {
         before = await getUsageSnapshot(apiKey);
         currentUsage = before;
-        renderStats(apiKey);
+        renderStats(apiKey, { type: "default" });
       } catch {
         // Balance lookup should not block generation
       }
@@ -322,11 +455,11 @@
 
         if (match && match[1]) {
           const url = match[1];
-          status.textContent = "Done!";
+          setStatus("done");
 
           const img = document.createElement("img");
           img.src = url;
-          img.alt = "Generated Image";
+          img.alt = t().imgAlt;
           const box = document.createElement("div");
           box.className = "url-box";
           const link = document.createElement("a");
@@ -354,16 +487,16 @@
               stats.lastUsd = delta;
               saveKeyStats(apiKey, stats);
             }
-            renderStats(apiKey);
+            renderStats(apiKey, { type: "default" });
           } catch {
             // Ignore post-generation balance check error
           }
         } else {
-          status.textContent = res.ok ? "No image URL found in response:" : `Error (HTTP ${res.status}):`;
+          setStatus(res.ok ? "noUrl" : "httpError", res.status);
           output.textContent = text || JSON.stringify(data, null, 2);
         }
       } catch (err) {
-        status.textContent = "Error: " + err.message;
+        setStatus("error", err.message);
       } finally {
         generateBtn.disabled = false;
       }
