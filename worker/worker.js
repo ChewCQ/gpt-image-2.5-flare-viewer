@@ -403,6 +403,27 @@ async function handleHistoryDelete(urlObj, env, keyHash) {
   return jsonResponse({ ok: true });
 }
 
+async function handleHistoryBulkDelete(request, env, keyHash) {
+  const body = await readLimitedJson(request);
+  const rawIds = Array.isArray(body?.ids) ? body.ids : [];
+  const ids = [...new Set(rawIds.map((x) => (typeof x === "string" ? x.trim() : "")))]
+    .filter((id) => ID_RE.test(id))
+    .slice(0, MAX_HISTORY_PER_KEY);
+
+  if (!ids.length) {
+    throw new HttpError(400, "No valid ids provided");
+  }
+
+  const placeholders = ids.map(() => "?").join(", ");
+  await env.DB.prepare(
+    `DELETE FROM history WHERE key_hash = ? AND id IN (${placeholders})`
+  )
+    .bind(keyHash, ...ids)
+    .run();
+
+  return jsonResponse({ ok: true, deleted: ids.length });
+}
+
 export default {
   async fetch(request, env) {
     if (request.method === "OPTIONS") {
@@ -417,6 +438,11 @@ export default {
 
       if (urlObj.pathname === "/img" && request.method === "GET") {
         return await handleImageProxy(urlObj);
+      }
+
+      if (urlObj.pathname === "/history/delete" && request.method === "POST") {
+        const keyHash = requireKeyHash(request);
+        return await handleHistoryBulkDelete(request, env, keyHash);
       }
 
       if (urlObj.pathname !== "/history") {

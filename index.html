@@ -35,6 +35,16 @@
     .history-header { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
     .history-header h3 { margin: 0; font-size: 1.1rem; color: #f3f4f6; }
     .history-title-wrap { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .prompt-header { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-top: 8px; }
+    .prompt-label { font-size: 13px; color: #9ca3af; font-weight: 600; }
+    #prompt { margin-top: 6px; }
+    .history-toolbar { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+    .history-confirm { display: none; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; background: #2a1215; border: 1px solid #7f1d1d; color: #fecaca; border-radius: 8px; padding: 10px 12px; margin-bottom: 10px; font-size: 14px; }
+    .btn-danger-sm { background: #b91c1c; border-color: #dc2626; color: #fff; }
+    .btn-danger-sm:hover:not(:disabled) { background: #dc2626; }
+    .history-select-label { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; }
+    input[type="checkbox"].history-check { width: 18px; height: 18px; margin: 0; padding: 0; accent-color: #2563eb; cursor: pointer; flex-shrink: 0; }
+    .history-card.selected { border-color: #2563eb; }
     .sync-badge { font-size: 12px; color: #9ca3af; background: #181818; border: 1px solid #2e2e2e; border-radius: 999px; padding: 2px 8px; }
     .sync-badge.ok { color: #86efac; border-color: #166534; }
     .sync-badge.warn { color: #fcd34d; border-color: #78350f; }
@@ -86,6 +96,10 @@
     </div>
   </div>
 
+  <div class="prompt-header">
+    <label class="prompt-label" id="promptLabel" for="prompt">Prompt</label>
+    <button type="button" class="btn-sm" id="clearPromptBtn" onclick="clearPrompt()">Clear Prompt</button>
+  </div>
   <textarea id="prompt" rows="3" placeholder="Enter your image prompt..."></textarea>
   <button id="generateBtn" onclick="generate()">Generate Image</button>
   <div id="status"></div>
@@ -97,12 +111,24 @@
         <h3 id="historyTitle">History (0)</h3>
         <span class="sync-badge" id="syncBadge">Local</span>
       </div>
-      <div class="stats-actions">
-        <button type="button" class="btn-sm" id="exportHistoryBtn" onclick="exportHistory()">Export JSON</button>
-        <button type="button" class="btn-sm" id="clearHistoryBtn" onclick="clearHistory()">Clear</button>
-      </div>
+      <button type="button" class="btn-sm" id="toggleHistoryBtn" onclick="toggleHistoryCollapse()">Hide</button>
     </div>
-    <div id="historyList"></div>
+    <div id="historyBody">
+      <div class="history-toolbar">
+        <button type="button" class="btn-sm" id="selectAllBtn" onclick="toggleSelectAllHistory()">Select All</button>
+        <button type="button" class="btn-sm" id="deleteSelectedBtn" onclick="requestDeleteSelected()">Delete Selected (0)</button>
+        <button type="button" class="btn-sm" id="exportHistoryBtn" onclick="exportHistory()">Export JSON</button>
+        <button type="button" class="btn-sm btn-danger-sm" id="clearHistoryBtn" onclick="requestClearAll()">Clear All</button>
+      </div>
+      <div class="history-confirm" id="historyConfirmBar">
+        <span id="historyConfirmText"></span>
+        <div class="stats-actions">
+          <button type="button" class="btn-sm btn-danger-sm" id="confirmDeleteBtn" onclick="confirmHistoryDelete()">Confirm</button>
+          <button type="button" class="btn-sm" id="cancelDeleteBtn" onclick="cancelHistoryConfirm()">Cancel</button>
+        </div>
+      </div>
+      <div id="historyList"></div>
+    </div>
   </div>
 
   <script>
@@ -115,6 +141,7 @@
     const LANG_STORAGE = "new28_lang";
     const HISTORY_STORAGE = "new28_history_v2";
     const LEGACY_HISTORY_STORAGE = "new28_history_v1";
+    const HISTORY_COLLAPSED_STORAGE = "new28_history_collapsed";
     const MAX_HISTORY = 100;
 
     const I18N = {
@@ -149,9 +176,20 @@
         openImgBtn: "Open / Save Image",
         imgBlockedHttp: "Preview blocked by browser because the image server uses HTTP (http://) on an HTTPS page. Tap \"Open / Save Image\" below to view it directly, or allow Insecure content in Chrome site settings.",
         imgLoadFailed: "Could not load image preview. Tap \"Open / Save Image\" below to view it directly.",
+        promptLabel: "Prompt",
+        clearPromptBtn: "Clear Prompt",
         historyTitle: (n) => `History (${n})`,
+        hideHistoryBtn: "Hide",
+        showHistoryBtn: "Show",
+        selectAllBtn: "Select All",
+        unselectAllBtn: "Unselect All",
+        deleteSelectedBtn: (n) => `Delete Selected (${n})`,
         exportBtn: "Export JSON",
-        clearHistoryBtn: "Clear",
+        clearHistoryBtn: "Clear All",
+        confirmClearAllText: (n) => `Delete all ${n} history item(s)? This cannot be undone.`,
+        confirmDeleteSelectedText: (n) => `Delete ${n} selected history item(s)?`,
+        confirmDeleteBtn: "Confirm Delete",
+        cancelDeleteBtn: "Cancel",
         historyEmpty: "No saved generations yet. Future generated images will appear here.",
         openShortBtn: "Open / Save",
         reusePromptBtn: "Reuse Prompt",
@@ -192,9 +230,20 @@
         openImgBtn: "打开 / 保存图片",
         imgBlockedHttp: "由于图片服务器使用 HTTP (http://) 而当前页面为 HTTPS，浏览器拦截了直接预览。请点击下方「打开 / 保存图片」查看原图，或在浏览器网站设置中允许「不安全内容」。",
         imgLoadFailed: "图片预览加载失败，请点击下方「打开 / 保存图片」查看原图。",
+        promptLabel: "提示词",
+        clearPromptBtn: "清空提示词",
         historyTitle: (n) => `生成记录 (${n})`,
+        hideHistoryBtn: "收起",
+        showHistoryBtn: "展开",
+        selectAllBtn: "全选",
+        unselectAllBtn: "取消全选",
+        deleteSelectedBtn: (n) => `删除所选 (${n})`,
         exportBtn: "导出 JSON",
-        clearHistoryBtn: "清空",
+        clearHistoryBtn: "清空全部",
+        confirmClearAllText: (n) => `确认删除全部 ${n} 条记录？此操作无法撤销。`,
+        confirmDeleteSelectedText: (n) => `确认删除选中的 ${n} 条记录？`,
+        confirmDeleteBtn: "确认删除",
+        cancelDeleteBtn: "取消",
         historyEmpty: "暂无本地记录，之后生成的图片都会自动保存在这里。",
         openShortBtn: "打开 / 保存",
         reusePromptBtn: "复用提示词",
@@ -208,6 +257,7 @@
 
     const keyInput = document.getElementById("apiKey");
     const promptInput = document.getElementById("prompt");
+    const clearPromptBtn = document.getElementById("clearPromptBtn");
     const generateBtn = document.getElementById("generateBtn");
     const refreshBtn = document.getElementById("refreshBtn");
     const resetAvgBtn = document.getElementById("resetAvgBtn");
@@ -219,6 +269,9 @@
     let imgErrorType = null;
     let syncState = "local";
     let keyHashCache = { key: "", hash: "" };
+    let isHistoryCollapsed = localStorage.getItem(HISTORY_COLLAPSED_STORAGE) === "1";
+    const selectedHistoryIds = new Set();
+    let pendingConfirm = null;
 
     keyInput.value = localStorage.getItem(KEY_STORAGE) || "";
 
@@ -250,6 +303,8 @@
       document.title = dict.pageTitle;
       keyInput.placeholder = dict.apiKeyPlaceholder;
       promptInput.placeholder = dict.promptPlaceholder;
+      document.getElementById("promptLabel").textContent = dict.promptLabel;
+      clearPromptBtn.textContent = dict.clearPromptBtn;
       generateBtn.textContent = dict.generateBtn;
       refreshBtn.textContent = dict.refreshBtn;
       resetAvgBtn.textContent = dict.resetAvgBtn;
@@ -558,6 +613,8 @@
 
     function deleteHistoryItem(entryId) {
       const apiKey = keyInput.value.trim();
+      selectedHistoryIds.delete(entryId);
+      pendingConfirm = null;
       const list = readHistory(apiKey).filter((item) => item.id !== entryId);
       saveHistory(list, apiKey);
       renderHistory();
@@ -568,8 +625,90 @@
       }
     }
 
-    function clearHistory() {
+    function toggleHistoryCollapse() {
+      isHistoryCollapsed = !isHistoryCollapsed;
+      localStorage.setItem(HISTORY_COLLAPSED_STORAGE, isHistoryCollapsed ? "1" : "0");
+      renderHistory();
+    }
+
+    function toggleHistorySelect(entryId, checked) {
+      if (checked) {
+        selectedHistoryIds.add(entryId);
+      } else {
+        selectedHistoryIds.delete(entryId);
+      }
+      pendingConfirm = null;
+      renderHistory();
+    }
+
+    function toggleSelectAllHistory() {
+      const list = readHistory();
+      const allSelected = list.length > 0 && list.every((item) => selectedHistoryIds.has(item.id));
+      selectedHistoryIds.clear();
+      if (!allSelected) {
+        for (const item of list) selectedHistoryIds.add(item.id);
+      }
+      pendingConfirm = null;
+      renderHistory();
+    }
+
+    function requestDeleteSelected() {
+      const list = readHistory();
+      const count = list.filter((item) => selectedHistoryIds.has(item.id)).length;
+      if (!count) return;
+      pendingConfirm = { mode: "selected", count };
+      renderHistory();
+    }
+
+    function requestClearAll() {
+      const list = readHistory();
+      if (!list.length) return;
+      pendingConfirm = { mode: "all", count: list.length };
+      renderHistory();
+    }
+
+    function cancelHistoryConfirm() {
+      pendingConfirm = null;
+      renderHistory();
+    }
+
+    function confirmHistoryDelete() {
+      if (!pendingConfirm) return;
+      const mode = pendingConfirm.mode;
+      pendingConfirm = null;
+      if (mode === "all") {
+        executeClearAll();
+      } else if (mode === "selected") {
+        executeDeleteSelected();
+      }
+    }
+
+    function executeDeleteSelected() {
       const apiKey = keyInput.value.trim();
+      const idsToDelete = readHistory(apiKey)
+        .filter((item) => selectedHistoryIds.has(item.id))
+        .map((item) => item.id);
+      selectedHistoryIds.clear();
+      if (!idsToDelete.length) {
+        renderHistory();
+        return;
+      }
+      const delSet = new Set(idsToDelete);
+      const remaining = readHistory(apiKey).filter((item) => !delSet.has(item.id));
+      saveHistory(remaining, apiKey);
+      renderHistory();
+      if (apiKey) {
+        cloudHistoryFetch("/history/delete", apiKey, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ ids: idsToDelete })
+        }).catch(() => {});
+      }
+    }
+
+    function executeClearAll() {
+      const apiKey = keyInput.value.trim();
+      selectedHistoryIds.clear();
       const buckets = readAllHistoryBuckets();
       delete buckets[getHistoryBucketKey(apiKey)];
       localStorage.setItem(HISTORY_STORAGE, JSON.stringify(buckets));
@@ -579,8 +718,19 @@
       }
     }
 
+    function updateClearPromptBtn() {
+      clearPromptBtn.disabled = promptInput.value.length === 0;
+    }
+
+    function clearPrompt() {
+      promptInput.value = "";
+      updateClearPromptBtn();
+      if (typeof promptInput.focus === "function") promptInput.focus();
+    }
+
     function reusePrompt(promptText) {
       promptInput.value = promptText;
+      updateClearPromptBtn();
       if (typeof promptInput.focus === "function") promptInput.focus();
       if (typeof window !== "undefined" && typeof window.scrollTo === "function") {
         window.scrollTo({ top: 0, behavior: "smooth" });
@@ -604,16 +754,54 @@
     function renderHistory() {
       const dict = t();
       const list = readHistory();
+      const validIds = new Set(list.map((item) => item.id));
+      for (const id of Array.from(selectedHistoryIds)) {
+        if (!validIds.has(id)) selectedHistoryIds.delete(id);
+      }
+      if (!list.length) pendingConfirm = null;
+
       const titleEl = document.getElementById("historyTitle");
-      const listEl = document.getElementById("historyList");
+      const toggleBtn = document.getElementById("toggleHistoryBtn");
+      const bodyEl = document.getElementById("historyBody");
+      const selectAllBtn = document.getElementById("selectAllBtn");
+      const deleteSelBtn = document.getElementById("deleteSelectedBtn");
       const exportBtn = document.getElementById("exportHistoryBtn");
       const clearBtn = document.getElementById("clearHistoryBtn");
+      const confirmBar = document.getElementById("historyConfirmBar");
+      const confirmText = document.getElementById("historyConfirmText");
+      const confirmBtn = document.getElementById("confirmDeleteBtn");
+      const cancelBtn = document.getElementById("cancelDeleteBtn");
+      const listEl = document.getElementById("historyList");
 
       titleEl.textContent = dict.historyTitle(list.length);
+      toggleBtn.textContent = isHistoryCollapsed ? dict.showHistoryBtn : dict.hideHistoryBtn;
+      bodyEl.style.display = isHistoryCollapsed ? "none" : "block";
+
+      const selectedCount = list.filter((item) => selectedHistoryIds.has(item.id)).length;
+      const allSelected = list.length > 0 && selectedCount === list.length;
+
+      selectAllBtn.textContent = allSelected ? dict.unselectAllBtn : dict.selectAllBtn;
+      deleteSelBtn.textContent = dict.deleteSelectedBtn(selectedCount);
       exportBtn.textContent = dict.exportBtn;
       clearBtn.textContent = dict.clearHistoryBtn;
+      confirmBtn.textContent = dict.confirmDeleteBtn;
+      cancelBtn.textContent = dict.cancelDeleteBtn;
+
+      selectAllBtn.disabled = list.length === 0;
+      deleteSelBtn.disabled = selectedCount === 0;
       exportBtn.disabled = list.length === 0;
       clearBtn.disabled = list.length === 0;
+
+      if (pendingConfirm && !isHistoryCollapsed) {
+        confirmText.textContent =
+          pendingConfirm.mode === "all"
+            ? dict.confirmClearAllText(list.length)
+            : dict.confirmDeleteSelectedText(selectedCount);
+        confirmBar.style.display = selectedCount === 0 && pendingConfirm.mode === "selected" ? "none" : "flex";
+      } else {
+        confirmBar.style.display = "none";
+      }
+
       listEl.innerHTML = "";
 
       if (!list.length) {
@@ -625,17 +813,28 @@
       }
 
       for (const item of list) {
+        const isChecked = selectedHistoryIds.has(item.id);
         const card = document.createElement("div");
-        card.className = "history-card";
+        card.className = isChecked ? "history-card selected" : "history-card";
 
         const meta = document.createElement("div");
         meta.className = "history-meta";
+
+        const selectLabel = document.createElement("label");
+        selectLabel.className = "history-select-label";
+        const checkbox = document.createElement("input");
+        checkbox.type = "checkbox";
+        checkbox.className = "history-check";
+        checkbox.checked = isChecked;
+        checkbox.onchange = () => toggleHistorySelect(item.id, checkbox.checked);
         const timeSpan = document.createElement("span");
         timeSpan.textContent = item.createdAt ? new Date(item.createdAt).toLocaleString() : "";
+        selectLabel.append(checkbox, timeSpan);
+
         const costSpan = document.createElement("span");
         costSpan.className = "history-cost";
         costSpan.textContent = item.costUsd != null ? formatUsd(item.costUsd, true) : "";
-        meta.append(timeSpan, costSpan);
+        meta.append(selectLabel, costSpan);
 
         const promptDiv = document.createElement("div");
         promptDiv.className = "history-prompt";
@@ -856,10 +1055,14 @@
     });
     keyInput.addEventListener("change", () => {
       clearTimeout(refreshTimer);
+      selectedHistoryIds.clear();
+      pendingConfirm = null;
       refreshBalance();
     });
+    promptInput.addEventListener("input", updateClearPromptBtn);
 
     applyLanguage();
+    updateClearPromptBtn();
     if (keyInput.value.trim()) {
       refreshBalance();
     }
