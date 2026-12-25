@@ -27,6 +27,8 @@
     .btn-sm:hover:not(:disabled) { background: #3f3f46; }
     #status { margin-top: 8px; font-size: 15px; }
     #output img { max-width: 100%; margin-top: 16px; border-radius: 8px; display: block; }
+    .img-blocked-note { margin-top: 12px; padding: 12px; border-radius: 8px; background: #1c1917; border: 1px solid #78350f; color: #fcd34d; font-size: 14px; line-height: 1.5; }
+    .open-img-btn { display: block; text-align: center; text-decoration: none; margin-top: 10px; padding: 12px; border-radius: 8px; background: #1e293b; border: 1px solid #334155; color: #93c5fd; font-weight: 600; font-size: 16px; }
     .url-box { word-break: break-all; font-size: 14px; color: #aaa; margin-top: 8px; }
     .url-box a { color: #60a5fa; }
   </style>
@@ -110,7 +112,10 @@
         statusNoUrl: "No image URL found in response:",
         statusHttpError: (c) => `Error (HTTP ${c}):`,
         statusError: (m) => `Error: ${m}`,
-        imgAlt: "Generated Image"
+        imgAlt: "Generated Image",
+        openImgBtn: "Open / Save Image",
+        imgBlockedHttp: "Preview blocked by browser because the image server uses HTTP (http://) on an HTTPS page. Tap \"Open / Save Image\" below to view it directly, or allow Insecure content in Chrome site settings.",
+        imgLoadFailed: "Could not load image preview. Tap \"Open / Save Image\" below to view it directly."
       },
       zh: {
         htmlLang: "zh-CN",
@@ -139,7 +144,10 @@
         statusNoUrl: "未在返回中找到图片链接：",
         statusHttpError: (c) => `请求失败 (HTTP ${c})：`,
         statusError: (m) => `出错了：${m}`,
-        imgAlt: "生成的图片"
+        imgAlt: "生成的图片",
+        openImgBtn: "打开 / 保存图片",
+        imgBlockedHttp: "由于图片服务器使用 HTTP (http://) 而当前页面为 HTTPS，浏览器拦截了直接预览。请点击下方「打开 / 保存图片」查看原图，或在浏览器网站设置中允许「不安全内容」。",
+        imgLoadFailed: "图片预览加载失败，请点击下方「打开 / 保存图片」查看原图。"
       }
     };
 
@@ -153,6 +161,7 @@
     let currentUsage = null;
     let noteState = { type: "default", arg: null };
     let statusState = null;
+    let imgErrorType = null;
 
     keyInput.value = localStorage.getItem(KEY_STORAGE) || "";
 
@@ -195,6 +204,12 @@
       document.getElementById("langZhBtn").classList.toggle("active", currentLang === "zh");
       const img = document.querySelector("#output img");
       if (img) img.alt = dict.imgAlt;
+      const openBtn = document.querySelector("#output .open-img-btn");
+      if (openBtn) openBtn.textContent = dict.openImgBtn;
+      const warnBox = document.querySelector("#output .img-blocked-note");
+      if (warnBox && imgErrorType) {
+        warnBox.textContent = imgErrorType === "http" ? dict.imgBlockedHttp : dict.imgLoadFailed;
+      }
       if (statusState) setStatus(statusState.type, statusState.arg);
       renderStats(keyInput.value.trim());
     }
@@ -424,16 +439,17 @@
       localStorage.setItem(KEY_STORAGE, apiKey);
 
       generateBtn.disabled = true;
+      imgErrorType = null;
       setStatus("generating");
       output.innerHTML = "";
 
-      let before = null;
+      let before = currentUsage;
       try {
         before = await getUsageSnapshot(apiKey);
         currentUsage = before;
         renderStats(apiKey, { type: "default" });
       } catch {
-        // Balance lookup should not block generation
+        // Keep cached currentUsage if pre-check fails
       }
 
       try {
@@ -460,6 +476,24 @@
           const img = document.createElement("img");
           img.src = url;
           img.alt = t().imgAlt;
+
+          const warnBox = document.createElement("div");
+          warnBox.className = "img-blocked-note";
+          warnBox.style.display = "none";
+          img.onerror = () => {
+            img.style.display = "none";
+            imgErrorType = (window.location.protocol === "https:" && url.startsWith("http://")) ? "http" : "generic";
+            warnBox.textContent = imgErrorType === "http" ? t().imgBlockedHttp : t().imgLoadFailed;
+            warnBox.style.display = "block";
+          };
+
+          const openBtn = document.createElement("a");
+          openBtn.className = "open-img-btn";
+          openBtn.href = url;
+          openBtn.target = "_blank";
+          openBtn.rel = "noopener noreferrer";
+          openBtn.textContent = t().openImgBtn;
+
           const box = document.createElement("div");
           box.className = "url-box";
           const link = document.createElement("a");
@@ -468,17 +502,27 @@
           link.rel = "noopener noreferrer";
           link.textContent = url;
           box.appendChild(link);
-          output.append(img, box);
+          output.append(img, warnBox, openBtn, box);
+
+          const computeDelta = (b, a) => {
+            if (b?.usedUsd != null && a?.usedUsd != null && a.usedUsd >= b.usedUsd) {
+              return a.usedUsd - b.usedUsd;
+            }
+            if (b?.remainingUsd != null && a?.remainingUsd != null && b.remainingUsd >= a.remainingUsd) {
+              return b.remainingUsd - a.remainingUsd;
+            }
+            return null;
+          };
 
           try {
-            const after = await getUsageSnapshot(apiKey);
-            currentUsage = after;
-            let delta = null;
-            if (before?.usedUsd != null && after.usedUsd != null && after.usedUsd >= before.usedUsd) {
-              delta = after.usedUsd - before.usedUsd;
-            } else if (before?.remainingUsd != null && after.remainingUsd != null && before.remainingUsd >= after.remainingUsd) {
-              delta = before.remainingUsd - after.remainingUsd;
+            let after = await getUsageSnapshot(apiKey);
+            let delta = computeDelta(before, after);
+            if (delta === 0) {
+              await new Promise((r) => setTimeout(r, 1500));
+              after = await getUsageSnapshot(apiKey);
+              delta = computeDelta(before, after);
             }
+            currentUsage = after;
             if (delta != null && delta > 0) {
               delta = Math.round(delta * 1e8) / 1e8;
               const stats = getKeyStats(apiKey);
